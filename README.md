@@ -65,6 +65,10 @@ Qanday ishlaydi: gapirish paytida brauzer ovozni matnga aylantiradi (Web Speech 
 - **Mustaqil `konusma.html`**: natijalar sahifasida API kalit so'raladi, u faqat shu brauzerda saqlanadi.
 - Ovozni matnga aylantirish `file://` da ishlamasligi mumkin — `https` (Railway) yoki `localhost` (Live Server) orqali oching.
 
+## Tayyor variantlar
+
+Dastur ichida **34 ta tayyor imtihon** bor: 1-9 variantlar sizning PDF faylingizdan, 10-34 variantlar shu uslubda yangi tayyorlangan. "Mening imtihonlarim" ro'yxatidan tanlanadi. Rasmlar kiritilmagan: `RASMLAR.md` faylida har bir variant uchun qaysi rasm kerakligi yozilgan. Rasmni yuklab, "Imtihonni saqlash" bosing.
+
 ## Vaqtlarni o'zgartirish
 
 `app.js` faylining eng boshida `CONFIG` obyekti bor — barcha tayyorgarlik/gapirish vaqtlari shu yerda soniyalarda yozilgan. Xohlagan raqamni o'zgartiring, boshqa joyga tegish shart emas.
