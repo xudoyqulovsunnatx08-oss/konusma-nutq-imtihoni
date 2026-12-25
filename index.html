@@ -211,6 +211,7 @@
           <input type="text" id="studentNameInput" placeholder="Masalan: Aziza Karimova" required>
         </label>
         <p>Imtihon boshlanishidan oldin mikrofonga ruxsat berishingiz kerak bo'ladi. Har bir gapirish bosqichi boshlanishi bilan ovoz yozib olinadi.</p>
+        <p class="precheck-note hidden" id="sttNote">Diqqat: bu brauzer ovozni matnga aylantirishni qo'llamaydi, shuning uchun avtomatik baholash ishlamaydi (yozuvlar baribir saqlanadi). Baholash uchun Chrome yoki Edge'dan foydalaning.</p>
         <p class="precheck-error hidden" id="precheckError"></p>
         <button id="beginExamBtn" class="btn-primary">Mikrofonga ruxsat berish va boshlash</button>
       </div>
@@ -226,6 +227,8 @@
         <h1>Imtihon tugadi. Yozuvlaringiz tayyor.</h1>
         <p class="lede" id="resultsStudentLine">Har bir bo'lim uchun yozilgan ovozli javoblarni tinglashingiz yoki yuklab olishingiz mumkin.</p>
       </div>
+      <div class="score-box" id="scoreBox"></div>
+      <h2 class="recordings-title">Ovozli yozuvlar</h2>
       <div class="recordings-list" id="recordingsList"></div>
       <div class="form-actions">
         <button id="downloadAllBtn" class="btn-ghost">Barchasini ZIP qilib yuklab olish</button>
@@ -237,6 +240,7 @@
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="scoring-prompt.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
