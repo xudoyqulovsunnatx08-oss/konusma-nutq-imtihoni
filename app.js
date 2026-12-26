@@ -15,6 +15,8 @@ const CONFIG = {
 };
 
 CONFIG.speechLang = 'tr-TR';              // ovozni matnga aylantirish tili
+CONFIG.autoScore = false;                  // true bo'lsa imtihon tugashi bilan baholash o'zi boshlanadi; false bo'lsa tugma bosiladi
+CONFIG.geminiModel = 'gemini-3.8-flash';      // Gemini kaliti kiritilganda (mustaqil versiya)
 CONFIG.scoringModel = 'claude-sonnet-5-5';   // faqat to'g'ridan-to'g'ri (API kalit bilan) rejimda ishlatiladi
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 98; // matches r=98 in the SVG
@@ -48,6 +50,7 @@ const state = {
   recWanted: false,
   sttError: '',
   scoreReport: '',
+  serverNoKey: false,
 };
 
 /* ---------------------------------------------------------------------
@@ -138,7 +141,7 @@ function setImagePreview(name, dataUrl) {
 
 /* Rasmni brauzerda kichraytirib, JPEG sifatida siqib qaytaradi — shu tufayli
    localStorage tezda to'lib qolmaydi va imtihon sahifasi ham tezroq yuklanadi. */
-function compressImageFile(file, maxDim = 1280, quality = 0.82) {
+function compressImageFile(file, maxDim = 1100, quality = 0.78) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -403,7 +406,36 @@ function presetToTemplate(p) {
 const PRESET_MAP = {};
 PRESET_EXAMS.forEach((p) => (PRESET_MAP[p.name] = presetToTemplate(p)));
 
-function loadSavedExamsMap() {
+/* Saqlangan imtihonlar: IndexedDB'da (katta hajm, rasmlar sig'adi).
+   IndexedDB ishlamasa, zaxira sifatida localStorage ishlatiladi. */
+let savedCache = {};   // { nom: shablon }
+let useIdb = true;
+let idbPromise = null;
+
+function openExamDb() {
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise((resolve, reject) => {
+    if (!window.indexedDB) { reject(new Error('no idb')); return; }
+    const req = indexedDB.open('konusma-db', 1);
+    req.onupgradeneeded = () => { req.result.createObjectStore('exams', { keyPath: 'name' }); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('idb error'));
+    req.onblocked = () => reject(new Error('idb blocked'));
+  });
+  return idbPromise;
+}
+
+function idbRun(mode, fn) {
+  return openExamDb().then((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction('exams', mode);
+    const request = fn(tx.objectStore('exams'));
+    tx.oncomplete = () => resolve(request ? request.result : undefined);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('aborted'));
+  }));
+}
+
+function lsLoad() {
   try {
     return JSON.parse(localStorage.getItem(SAVED_EXAMS_KEY)) || {};
   } catch (err) {
@@ -411,22 +443,80 @@ function loadSavedExamsMap() {
   }
 }
 
-function getExamByName(name) {
-  return loadSavedExamsMap()[name] || PRESET_MAP[name] || null;
+function loadSavedExamsMap() {
+  return savedCache;
 }
 
-function persistSavedExamsMap(map) {
+function getExamByName(name) {
+  return savedCache[name] || PRESET_MAP[name] || null;
+}
+
+async function initSavedExams() {
   try {
-    localStorage.setItem(SAVED_EXAMS_KEY, JSON.stringify(map));
+    const rows = await idbRun('readonly', (s) => s.getAll());
+    savedCache = {};
+    (rows || []).forEach((r) => { savedCache[r.name] = r.data; });
+    useIdb = true;
+    // Eski localStorage'dagi imtihonlarni IndexedDB'ga ko'chiramiz va joyni bo'shatamiz
+    const old = lsLoad();
+    const names = Object.keys(old);
+    if (names.length) {
+      for (const n of names) {
+        if (!savedCache[n]) {
+          await idbRun('readwrite', (s) => s.put({ name: n, data: old[n] }));
+          savedCache[n] = old[n];
+        }
+      }
+      try { localStorage.removeItem(SAVED_EXAMS_KEY); } catch (err) { /* e'tiborsiz */ }
+    }
+  } catch (err) {
+    useIdb = false;
+    savedCache = lsLoad();
+  }
+  refreshSavedExamsSelect();
+  try {
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+  } catch (err) { /* e'tiborsiz */ }
+}
+
+const STORAGE_FULL_MSG = "Saqlab bo'lmadi — brauzer xotirasi to'lgan. Kerak bo'lmagan saqlangan imtihonlarni o'chiring yoki \"Namunani saqlash (JSON)\" orqali faylga saqlang.";
+
+async function storeSaveExam(name, data) {
+  try {
+    if (useIdb) {
+      await idbRun('readwrite', (s) => s.put({ name, data }));
+    } else {
+      const m = lsLoad();
+      m[name] = data;
+      localStorage.setItem(SAVED_EXAMS_KEY, JSON.stringify(m));
+    }
+    savedCache[name] = data;
     return true;
   } catch (err) {
-    alert("Saqlab bo'lmadi — brauzer xotirasi to'lgan bo'lishi mumkin. Eski imtihonlarni o'chiring yoki JSON fayl sifatida saqlang.");
+    alert(STORAGE_FULL_MSG);
+    return false;
+  }
+}
+
+async function storeDeleteExam(name) {
+  try {
+    if (useIdb) {
+      await idbRun('readwrite', (s) => s.delete(name));
+    } else {
+      const m = lsLoad();
+      delete m[name];
+      localStorage.setItem(SAVED_EXAMS_KEY, JSON.stringify(m));
+    }
+    delete savedCache[name];
+    return true;
+  } catch (err) {
+    alert("O'chirib bo'lmadi. Sahifani yangilab, qayta urinib ko'ring.");
     return false;
   }
 }
 
 function refreshSavedExamsSelect(selectName) {
-  const saved = Object.keys(loadSavedExamsMap()).sort((a, b) => a.localeCompare(b, 'uz'));
+  const saved = Object.keys(savedCache).sort((a, b) => a.localeCompare(b, 'uz'));
   el.savedExamsSelect.innerHTML = '<option value="">— Imtihonni tanlang —</option>';
 
   const presetGroup = document.createElement('optgroup');
@@ -453,8 +543,9 @@ function refreshSavedExamsSelect(selectName) {
   if (selectName) el.savedExamsSelect.value = selectName;
 }
 refreshSavedExamsSelect();
+initSavedExams();
 
-el.saveExamBtn.addEventListener('click', () => {
+el.saveExamBtn.addEventListener('click', async () => {
   const current = el.savedExamsSelect.value;
   const suggestion = current ? `${current} (rasmli)` : '';
   const name = window.prompt("Imtihonni qanday nom bilan saqlaymiz? (masalan: 8-sinf, 1-variant)", suggestion);
@@ -465,9 +556,7 @@ el.saveExamBtn.addEventListener('click', () => {
     return;
   }
   if (PRESET_MAP[trimmed]) trimmed += ' (rasmli)'; // tayyor variant nomini bosib yubormaslik uchun
-  const map = loadSavedExamsMap();
-  map[trimmed] = collectTemplateData();
-  if (persistSavedExamsMap(map)) {
+  if (await storeSaveExam(trimmed, collectTemplateData())) {
     refreshSavedExamsSelect(trimmed);
     const original = el.saveExamBtn.textContent;
     el.saveExamBtn.textContent = '✓ Saqlandi';
@@ -496,19 +585,16 @@ el.startSavedExamBtn.addEventListener('click', () => {
   enterExamView();
 });
 
-el.deleteSavedExamBtn.addEventListener('click', () => {
+el.deleteSavedExamBtn.addEventListener('click', async () => {
   const name = el.savedExamsSelect.value;
   if (!name) return;
-  if (PRESET_MAP[name] && !loadSavedExamsMap()[name]) {
+  if (PRESET_MAP[name] && !savedCache[name]) {
     alert("Bu tayyor variant — uni o'chirib bo'lmaydi. O'zingiz saqlagan imtihonlarni o'chirish mumkin.");
     return;
   }
   const sure = confirm(`"${name}" nomli saqlangan imtihonni o'chirasizmi?`);
   if (!sure) return;
-  const map = loadSavedExamsMap();
-  delete map[name];
-  persistSavedExamsMap(map);
-  refreshSavedExamsSelect();
+  if (await storeDeleteExam(name)) refreshSavedExamsSelect();
 });
 
 /* ---------------------------------------------------------------------
@@ -853,7 +939,14 @@ async function requestScoring(sections) {
       });
       if (r.ok) return (await r.json()).text;
       if (r.status === 429) throw fatalError("So'rovlar juda ko'p. Birozdan keyin qayta urinib ko'ring.");
-      if (r.status === 502) throw fatalError("Baholash xizmati javob bermadi. Birozdan keyin qayta urinib ko'ring.");
+      if (r.status === 502) {
+        const d = await r.json().catch(() => ({}));
+        if (d.error === 'bad_server_key') throw fatalError("Serverdagi API kalit noto'g'ri yoki eskirgan. Railway → Variables bo'limida kalitni tekshiring (Gemini kaliti AIza… yoki AQ… bilan, Anthropic kaliti sk-ant… bilan boshlanadi).");
+        if (d.error === 'quota') throw fatalError(QUOTA_ERR);
+        if (d.error === 'no_credit') throw fatalError("Anthropic hisobida mablag' yetarli emas. console.anthropic.com → Billing bo'limida hisobni to'ldiring.");
+        throw fatalError("Baholash xizmati javob bermadi. Birozdan keyin qayta urinib ko'ring.");
+      }
+      if (r.status === 501) state.serverNoKey = true;
       // 404/405/501 — serverda baholash yo'q, to'g'ridan-to'g'ri rejimga o'tamiz
     } catch (err) {
       if (err.fatal) throw err;
@@ -861,12 +954,29 @@ async function requestScoring(sections) {
   }
 
   // 2) To'g'ridan-to'g'ri (mustaqil versiya): foydalanuvchining o'z API kaliti bilan
-  const key = localStorage.getItem(API_KEY_STORAGE);
+  const key = (localStorage.getItem(API_KEY_STORAGE) || '').trim();
   if (!key) {
     const e = new Error('need_key');
     e.code = 'need_key';
     throw e;
   }
+  const userContent = JSON.stringify({ sections });
+  return key.startsWith('sk-ant') ? callAnthropicDirect(key, userContent) : callGeminiDirect(key, userContent);
+}
+
+function badKeyError() {
+  localStorage.removeItem(API_KEY_STORAGE);
+  const e = new Error('need_key');
+  e.code = 'need_key';
+  e.badKey = true;
+  return e;
+}
+
+const NET_ERR = "Internetga ulanib bo'lmadi. Ulanishni tekshirib, qayta urinib ko'ring.";
+const NO_CREDIT_ERR = "Anthropic hisobida mablag' yetarli emas. console.anthropic.com → Billing bo'limida hisobni to'ldiring.";
+const QUOTA_ERR = "Bepul kvota hozircha tugadi. Birozdan keyin (yoki ertaga) qayta urinib ko'ring.";
+
+async function callAnthropicDirect(key, userContent) {
   let r;
   try {
     r = await fetch('https://api.anthropic.com/v1/messages', {
@@ -881,24 +991,54 @@ async function requestScoring(sections) {
         model: CONFIG.scoringModel,
         max_tokens: 3000,
         system: KONUSMA_SCORING_PROMPT,
-        messages: [{ role: 'user', content: JSON.stringify({ sections }) }],
+        messages: [{ role: 'user', content: userContent }],
       }),
     });
   } catch (err) {
-    throw fatalError("Internetga ulanib bo'lmadi. Ulanishni tekshirib, qayta urinib ko'ring.");
+    throw fatalError(NET_ERR);
   }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (r.status === 401) {
-      localStorage.removeItem(API_KEY_STORAGE);
-      const e = new Error('need_key');
-      e.code = 'need_key';
-      e.badKey = true;
-      throw e;
-    }
-    throw fatalError((data.error && data.error.message) || 'Baholashda xatolik yuz berdi.');
+    if (r.status === 401) throw badKeyError();
+    const apiMsg = (data.error && data.error.message) || '';
+    if (/credit balance/i.test(apiMsg)) throw fatalError(NO_CREDIT_ERR);
+    if (r.status === 429) throw fatalError(QUOTA_ERR);
+    throw fatalError(apiMsg || 'Baholashda xatolik yuz berdi.');
   }
   return (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+}
+
+async function callGeminiDirect(key, userContent) {
+  const models = [CONFIG.geminiModel, 'gemini-3.5-flash-lite'];
+  let last = 'Baholashda xatolik yuz berdi.';
+  for (const model of models) {
+    let r;
+    try {
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: KONUSMA_SCORING_PROMPT }] },
+          contents: [{ role: 'user', parts: [{ text: userContent }] }],
+          generationConfig: { responseMimeType: 'application/json', temperature: 0.2, maxOutputTokens: 8192 },
+        }),
+      });
+    } catch (err) {
+      throw fatalError(NET_ERR);
+    }
+    const data = await r.json().catch(() => ({}));
+    if (r.ok) {
+      const parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
+      const text = parts.map((p) => p.text || '').join('');
+      if (text) return text;
+      continue;
+    }
+    const msg = (data.error && data.error.message) || '';
+    if (r.status === 401 || r.status === 403 || (r.status === 400 && /API key/i.test(msg))) throw badKeyError();
+    if (r.status === 429) { last = QUOTA_ERR; continue; }
+    last = msg || last;
+  }
+  throw fatalError(last);
 }
 
 function parseScoringText(text) {
@@ -967,6 +1107,14 @@ function buildScoreReport(res) {
   return lines.join('\n');
 }
 
+function renderScoreButton() {
+  el.scoreBox.innerHTML =
+    '<p class="score-status">Javoblar yozib olindi. Ovozli yozuvlarni tinglab chiqishingiz yoki avtomatik baholashni ishga tushirishingiz mumkin.</p>' +
+    '<div class="score-key-row"><button type="button" class="btn-primary" id="startScoreBtn">Baholash (75 ball) \u2192</button></div>' +
+    '<p class="score-hint">Baholash internet va API kvotasidan foydalanadi, shuning uchun faqat siz bosganingizda ishlaydi. \u201cYangi imtihon\u201d bosishdan oldin baholab oling.</p>';
+  document.getElementById('startScoreBtn').addEventListener('click', runScoring);
+}
+
 function renderScoreLoading() {
   el.scoreBox.innerHTML = '<p class="score-status">Javoblar baholanmoqda… (bir necha soniya)</p>';
 }
@@ -982,9 +1130,10 @@ function renderScoreProblem(message, withRetry) {
 function renderNeedKey(badKey) {
   el.scoreBox.innerHTML =
     (badKey ? '<p class="score-error">API kalit noto\u2018g\u2018ri yoki eskirgan. Qaytadan kiriting.</p>' : '') +
-    '<p class="score-status">Avtomatik baholash uchun Anthropic API kaliti kerak (sk-ant-… bilan boshlanadi).</p>' +
-    '<div class="score-key-row"><input type="password" id="apiKeyInput" placeholder="sk-ant-..." autocomplete="off">' +
+    '<p class="score-status">Avtomatik baholash uchun API kalit kerak: Google Gemini (bepul kvota bor) yoki Anthropic (sk-ant-… bilan boshlanadi).</p>' +
+    '<div class="score-key-row"><input type="password" id="apiKeyInput" placeholder="Gemini yoki sk-ant-... kaliti" autocomplete="off">' +
     '<button type="button" class="btn-primary-sm" id="saveKeyBtn">Saqlash va baholash</button></div>' +
+    (state.serverNoKey ? '<p class="score-hint"><strong>Serverda API kalit topilmadi.</strong> Sayt egasi Railway → Variables bo\u2018limiga kalitni qo\u2018shsa, bu oyna chiqmaydi va hamma uchun ball o\u2018zi hisoblanadi.</p>' : '') +
     '<p class="score-hint">Kalit faqat shu brauzerda saqlanadi va faqat baholash uchun Anthropic\u2019ga yuboriladi. Railway\u2019dagi versiyada kalit serverda turadi va buni kiritish shart emas.</p>';
   document.getElementById('saveKeyBtn').addEventListener('click', () => {
     const v = document.getElementById('apiKeyInput').value.trim();
@@ -1199,7 +1348,8 @@ function finalizeExam() {
   el.examView.classList.add('hidden');
   el.resultsView.classList.remove('hidden');
   renderResults();
-  runScoring();
+  if (CONFIG.autoScore) runScoring();
+  else renderScoreButton();
 }
 
 /* ---------------------------------------------------------------------
@@ -1228,6 +1378,10 @@ el.downloadAllBtn.addEventListener('click', async () => {
   const zip = new JSZip();
   state.recordings.forEach((rec) => zip.file(`${rec.id}.webm`, rec.blob));
   if (state.scoreReport) zip.file('baholash.txt', state.scoreReport);
+  const spoken = buildScoringSections().filter((s) => s.transcript.trim());
+  if (spoken.length) {
+    zip.file('matnlar.txt', spoken.map((s) => `== ${s.label} ==\n${s.transcript}\n`).join('\n'));
+  }
   const content = await zip.generateAsync({ type: 'blob' });
   const url = URL.createObjectURL(content);
   const a = document.createElement('a');
